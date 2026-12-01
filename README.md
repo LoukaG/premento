@@ -93,6 +93,14 @@ cargo run --release
 
 Results are cached on disk and appear again on the next launch.
 
+### Home page
+
+With no PR selected, the app shows its logo drawn in code characters, with commits going up its branch. Click the logo in the top bar to come back to it.
+
+- Its glow follows the highest risk among your PRs: purple, then orange for high and red for critical.
+- Characters move away from the mouse.
+- It stops while the window is in the background. Turn it off with **⚙ → General → Animations**.
+
 ### Ask tab
 
 The **Ask** tab runs Claude Code or Codex in a folder holding the PR (description, commits, discussion and diff, fetched when you start) and its review. It uses the tool and model picked above the tabs.
@@ -130,6 +138,7 @@ The settings are kept in a config file, written on first run, which can also be 
 ```toml
 version = 1               # config format, leave as is
 theme = "system"          # or "light", "dark"
+animations = true         # the moving logo of the home page
 default_provider = "Claude Code"
 max_diff_chars = 150000   # the diff is truncated beyond this
 timeout_secs = 900

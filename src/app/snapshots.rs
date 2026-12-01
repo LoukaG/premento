@@ -45,6 +45,8 @@ const UI_SOURCES: &[&str] = &[
     include_str!("../features/analysis/views/intro.rs"),
     include_str!("../features/ask/state.rs"),
     include_str!("../features/ask/view.rs"),
+    include_str!("../features/home/logo.rs"),
+    include_str!("../features/home/view.rs"),
     include_str!("../features/providers/picker.rs"),
     include_str!("../features/pull_requests/state.rs"),
     include_str!("../features/pull_requests/header.rs"),
@@ -256,7 +258,8 @@ fn service_maps_are_managed_in_the_settings() {
     // Reachable with no PR selected, and whatever the config file holds.
     h.state_mut().prs.selected = None;
     h.run_steps(3);
-    click(&mut h, "Manage service maps");
+    click(&mut h, "⚙");
+    click(&mut h, "Service maps");
     assert_eq!(h.state().settings.as_ref().unwrap().tab, SettingsTab::Maps);
     let config = dir.join("invalid.toml");
     std::fs::write(&config, "timeout_secs = oops").unwrap();
@@ -304,6 +307,58 @@ fn service_maps_are_managed_in_the_settings() {
     h.run_steps(3);
     assert!(h.state().settings.is_none() && h.state().maps.maps.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_logo_leads_back_to_the_home_page() {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).build_eframe(|cc| {
+        theme::install(&cc.egui_ctx);
+        demo_app()
+    });
+    h.run_steps(2);
+    assert!(h.query_by_label("Select a pull request to review it").is_none());
+    h.get_by_label("Home").click();
+    h.run_steps(4);
+    assert!(h.state().prs.selected.is_none());
+    h.get_by_label("Select a pull request to review it");
+    h.get_by_label("6 open PRs · 1 critical · 1 being analyzed · 2 not analyzed");
+    // Small windows, and without animations.
+    h.state_mut().config.animations = false;
+    h.set_size(vec2(700.0, 320.0));
+    h.run_steps(4);
+    h.get_by_label("Select a pull request to review it");
+}
+
+/// Frames of the home page's loop.
+#[test]
+fn render_home() {
+    let Ok(dir) = std::env::var("MEMENTO_SNAPSHOT_DIR") else { return };
+    for (theme, tname) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        let mut h = Harness::builder()
+            .with_size(vec2(1440.0, 900.0))
+            .with_theme(theme)
+            .with_step_dt(0.05)
+            .wgpu()
+            .build_eframe(|cc| {
+                theme::install(&cc.egui_ctx);
+                let mut app = demo_app();
+                app.prs.selected = None;
+                app
+            });
+        let mut now = 0.0;
+        for at in [0.3, 0.7, 2.0, 3.8] {
+            h.run_steps(((at - now) / 0.05_f32).round() as usize);
+            now = at;
+            h.render().unwrap().save(format!("{dir}/{tname}-home-{at:04.1}.png")).unwrap();
+        }
+        // With the mouse on it.
+        h.hover_at(egui::pos2(1080.0, 400.0));
+        h.run_steps(8);
+        h.render().unwrap().save(format!("{dir}/{tname}-home-touched.png")).unwrap();
+        h.set_size(vec2(900.0, 600.0));
+        h.run_steps(60);
+        h.render().unwrap().save(format!("{dir}/{tname}-home-small.png")).unwrap();
+    }
 }
 
 #[test]

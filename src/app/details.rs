@@ -1,16 +1,16 @@
-//! The central panel: the selected PR with its analysis tabs, or a short intro when none is.
+//! The central panel: the selected PR with its analysis tabs, or the home page when none is.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use super::PRementoApp;
 use crate::features::analysis::views::{self, action_bar};
 use crate::features::ask;
+use crate::features::home;
 use crate::features::pull_requests::header;
 use crate::features::related;
-use crate::features::{service_map, settings};
+use crate::features::service_map;
 use crate::ui::blocks::banner;
-use crate::ui::theme::pal;
-use crate::ui::widgets::{self, card, ghost_button, muted};
+use crate::ui::widgets::{self, card};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -36,26 +36,13 @@ impl Tab {
 }
 
 impl PRementoApp {
-    /// Shown while no PR is selected.
-    fn no_pr(&mut self, ui: &mut egui::Ui) {
-        let p = pal(ui);
-        ui.vertical_centered(|ui| {
-            ui.add_space(120.0);
-            ui.label(RichText::new("🗺").size(32.0).color(p.accent_text));
-            ui.label(RichText::new("Select a pull request to review it").size(18.0).strong().color(p.text));
-            ui.label(muted(ui, "PRs from a repo on a service map also show which services they impact."));
-            ui.add_space(10.0);
-            if ghost_button(ui, "Manage service maps").clicked() {
-                self.open_settings(ui.ctx(), settings::state::Tab::Maps);
-            }
-        });
-    }
-
     pub(super) fn details(&mut self, ui: &mut egui::Ui) {
         let Some(pr) = self.prs.selected_pr().cloned() else {
-            self.no_pr(ui);
+            home::view::show(ui, &mut self.home, &self.prs, &self.analyses, self.config.animations);
             return;
         };
+        // It starts over the next time it is shown.
+        self.home.restart();
         let key = pr.key();
 
         header::show(ui, &pr);

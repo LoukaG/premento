@@ -2,6 +2,7 @@
 
 pub mod analysis;
 pub mod ask;
+pub mod home;
 pub mod providers;
 pub mod pull_requests;
 pub mod related;

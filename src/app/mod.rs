@@ -21,6 +21,7 @@ use crate::core::config::Config;
 use crate::core::paths::config_path;
 use crate::features::analysis::{Analyses, StoredAnalysis};
 use crate::features::ask::AskSessions;
+use crate::features::home::Home;
 use crate::features::providers::ProviderPicker;
 use crate::features::pull_requests::{PrList, PullRequest, list_view};
 use crate::features::related::Relations;
@@ -39,6 +40,7 @@ pub struct PRementoApp {
     asks: AskSessions,
     relations: Relations,
     maps: ServiceMaps,
+    home: Home,
     /// The settings dialog, while it is open.
     settings: Option<Settings>,
     pub tab: Tab,
@@ -71,6 +73,7 @@ impl PRementoApp {
             asks: AskSessions::default(),
             relations: Relations::default(),
             maps: ServiceMaps::default(),
+            home: Home::default(),
             settings: None,
             tab: Tab::Overview,
             tx,

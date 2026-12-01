@@ -29,6 +29,9 @@ pub struct Config {
     version: u32,
     #[serde(default)]
     pub theme: Theme,
+    /// Whether the home page moves.
+    #[serde(default = "default_animations")]
+    pub animations: bool,
     /// Name of the provider selected at startup.
     #[serde(default)]
     pub default_provider: Option<String>,
@@ -49,6 +52,9 @@ pub struct Config {
     pub providers: Vec<ProviderConfig>,
 }
 
+fn default_animations() -> bool {
+    true
+}
 fn default_max_diff() -> usize {
     150_000
 }
@@ -64,6 +70,7 @@ impl Default for Config {
         Self {
             version: VERSION,
             theme: Theme::default(),
+            animations: default_animations(),
             default_provider: Some("Claude Code".into()),
             max_diff_chars: default_max_diff(),
             timeout_secs: default_timeout(),

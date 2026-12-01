@@ -142,6 +142,10 @@ fn general(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.ctx().set_theme(theme::preference(settings.config.theme));
         }
     });
+    field(ui, "Animations", |ui| {
+        segmented(ui, &mut settings.config.animations, &[(true, "On"), (false, "Off")]);
+        hint(ui, "The moving logo shown while no pull request is selected.");
+    });
     field(ui, "Default tool", |ui| {
         let name = |i: usize| display_name(&settings.tools[i].name);
         let selected = settings.default_tool.map_or("First installed", name);

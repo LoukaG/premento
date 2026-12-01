@@ -14,7 +14,14 @@ impl PRementoApp {
         let p = pal(ui);
         let logo = self.logo.get_or_insert_with(|| icon::texture(ui.ctx())).id();
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new((logo, vec2(44.0, 44.0))).corner_radius(9));
+            let home = egui::Image::new((logo, vec2(44.0, 44.0)))
+                .corner_radius(9)
+                .alt_text("Home")
+                .sense(egui::Sense::click());
+            if ui.add(home).on_hover_text("Home").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.prs.selected = None;
+                self.home.restart();
+            }
             ui.add_space(2.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;

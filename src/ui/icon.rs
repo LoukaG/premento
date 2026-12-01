@@ -61,6 +61,23 @@ static WINDOW_ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| {
     Arc::new(icon)
 });
 
+/// How much of `area` (as fractions of the image) the logo covers, from 0 to 1.
+pub fn coverage(area: egui::Rect) -> f32 {
+    let icon = &*ICON;
+    let range = |from: f32, to: f32, size: u32| {
+        let pixel = |v: f32| ((v * size as f32).round().max(0.0) as u32).min(size);
+        pixel(from)..pixel(to)
+    };
+    let (mut total, mut count) = (0u64, 0u64);
+    for y in range(area.top(), area.bottom(), icon.height) {
+        for x in range(area.left(), area.right(), icon.width) {
+            total += u64::from(icon.rgba[((y * icon.width + x) * 4 + 3) as usize]);
+            count += 1;
+        }
+    }
+    if count == 0 { 0.0 } else { total as f32 / (count * 255) as f32 }
+}
+
 pub fn window_icon() -> Arc<egui::IconData> {
     Arc::clone(&WINDOW_ICON)
 }
