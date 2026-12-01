@@ -18,12 +18,15 @@ pub use details::Tab;
 use messages::Msg;
 
 use crate::core::config::Config;
+use crate::core::paths::config_path;
 use crate::features::analysis::{Analyses, StoredAnalysis};
 use crate::features::ask::AskSessions;
 use crate::features::providers::ProviderPicker;
 use crate::features::pull_requests::{PrList, PullRequest, list_view};
 use crate::features::related::Relations;
+use crate::features::service_map::page::Action;
 use crate::features::service_map::{self, ServiceMaps};
+use crate::features::settings::{self, Settings, view::Outcome};
 use crate::ui::theme::{self, pal};
 
 pub struct PRementoApp {
@@ -36,6 +39,8 @@ pub struct PRementoApp {
     asks: AskSessions,
     relations: Relations,
     maps: ServiceMaps,
+    /// The settings dialog, while it is open.
+    settings: Option<Settings>,
     pub tab: Tab,
 
     tx: Sender<Msg>,
@@ -45,6 +50,7 @@ pub struct PRementoApp {
 impl PRementoApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config: Config, config_error: Option<String>) -> Self {
         theme::install(&cc.egui_ctx);
+        cc.egui_ctx.set_theme(theme::preference(config.theme));
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut app = Self::build(config, config_error);
         app.maps = ServiceMaps::load();
@@ -65,6 +71,7 @@ impl PRementoApp {
             asks: AskSessions::default(),
             relations: Relations::default(),
             maps: ServiceMaps::default(),
+            settings: None,
             tab: Tab::Overview,
             tx,
             rx,
@@ -93,12 +100,11 @@ impl PRementoApp {
         self.analyses.start(pr, self.picker.selection(), map, self.config.max_diff_chars, timeout, emit);
     }
 
-    /// Generates the service map of `folder` with the picked provider, or cancels the running
-    /// job when `folder` is `None`.
-    fn start_map(&mut self, ctx: &egui::Context, folder: Option<PathBuf>) {
+    /// Generates the service map of `folder` with the picked provider.
+    fn start_map(&mut self, ctx: &egui::Context, folder: PathBuf) {
         let emit = self.emitter(ctx, Msg::Map);
         let timeout = Duration::from_secs(self.config.timeout_secs);
-        self.maps.start_or_cancel(folder, self.picker.selection(), timeout, emit);
+        self.maps.start(folder, self.picker.selection(), timeout, emit);
     }
 
     /// Asks the picked provider which listed PRs belong together, or cancels that.
@@ -114,9 +120,43 @@ impl PRementoApp {
         self.relations.start_or_cancel(&self.prs.prs, briefs, self.picker.selection(), timeout, emit);
     }
 
-    fn start_ask(&mut self, ctx: &egui::Context, pr: &PullRequest, review: &StoredAnalysis, external: bool) {
+    fn start_ask(&mut self, ctx: &egui::Context, pr: &PullRequest, review: &StoredAnalysis, launch: crate::features::ask::Launch) {
         let emit = self.emitter(ctx, Msg::Ask);
-        self.asks.start(self.picker.selection(), pr, review, external, self.config.max_diff_chars, emit);
+        self.asks.start(self.picker.selection(), pr, review, launch, self.config.max_diff_chars, emit);
+    }
+
+    fn open_settings(&mut self, ctx: &egui::Context, tab: settings::state::Tab) {
+        // Keystrokes must not keep going to a terminal behind the dialog.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let mut settings = Settings::open(config_path(), &self.config);
+        settings.tab = tab;
+        self.settings = Some(settings);
+    }
+
+    fn settings_dialog(&mut self, ctx: &egui::Context) {
+        let Some(settings) = &mut self.settings else { return };
+        match settings::view::show(ctx, settings, &mut self.maps, &mut self.picker) {
+            Some(Outcome::Saved(config)) => self.apply_config(config),
+            Some(Outcome::Closed) => {}
+            // The dialog stays open.
+            Some(Outcome::Map(Action::Generate(folder))) => return self.start_map(ctx, folder),
+            Some(Outcome::Map(Action::Cancel)) => return self.maps.cancel(),
+            None => return,
+        }
+        self.settings = None;
+        // Applies the saved theme, or undoes the preview of one that was not saved.
+        ctx.set_theme(theme::preference(self.config.theme));
+    }
+
+    fn apply_config(&mut self, config: Config) {
+        let switch = config.default_provider != self.config.default_provider;
+        self.picker.set_providers(config.providers.clone(), config.default_provider.as_deref(), switch);
+        self.config = config;
+        self.config_error = None;
     }
 }
 
@@ -161,5 +201,7 @@ impl eframe::App for PRementoApp {
                     .inner_margin(Margin::symmetric(32, 24)),
             )
             .show(ui, |ui| self.details(ui));
+
+        self.settings_dialog(&ctx);
     }
 }

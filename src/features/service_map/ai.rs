@@ -12,7 +12,7 @@ pub fn build_prompt(folder_name: &str, scan: &Scan) -> String {
     let repos = if scan.repos.is_empty() {
         "(none found: the folder is not made of git repositories)".to_string()
     } else {
-        scan.repos.iter().map(|r| format!("- {}", r.name)).collect::<Vec<_>>().join("\n")
+        scan.repos.iter().map(|r| format!("- {}", r.title())).collect::<Vec<_>>().join("\n")
     };
     format!(
         "You help a code reviewer understand a software system. Below are the repositories of the \"{folder_name}\" \
@@ -26,8 +26,9 @@ irrelevant at runtime (docs only, archived experiments) unless they are infra or
 - `kind`: `surface` (an app or site people use), `service` (a backend or worker), `data` (a database, bucket or \
 data file), `external` (a third-party or company system outside these repos), `package` (a shared library used by \
 other repos), `tooling` (infra, CI, deploy, local stack, tests).\n\
-- `repos`: names copied exactly from the REPOSITORIES list. A repo may belong to one node only. External systems \
-and data stores have no repos.\n\
+- `repos`: names copied exactly from the REPOSITORIES list, without the folder in parentheses. Every node whose \
+code is in a listed repo must name it. A repo may belong to one node only. External systems and data stores have no \
+repos.\n\
 - `edges`: `from` calls, uses or depends on `to`; `label` at most 5 words (\"REST API\", \"events\", \"package\"). \
 Only connections you have evidence for (config, env vars, compose links, dependencies, docs).\n\
 - `notes`: up to 3 short lines on who is exposed to which part (customers, partners, internal staff), if the docs \
@@ -129,9 +130,9 @@ mod tests {
 
     #[test]
     fn prompt_lists_repos() {
-        let scan = Scan { repos: vec![Repo { name: "acme/api".into(), dir: "/x/api".into() }], text: "BODY".into() };
+        let scan = Scan { repos: vec![Repo { name: "acme/api".into(), dir: "/x/repos/api".into(), path: "repos/api".into() }], text: "BODY".into() };
         let p = build_prompt("acme", &scan);
-        assert!(p.contains("- acme/api"));
+        assert!(p.contains("- acme/api (repos/api)\n"));
         assert!(p.ends_with("BODY"));
     }
 }

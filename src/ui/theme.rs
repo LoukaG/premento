@@ -1,8 +1,11 @@
 //! Visual design system: palettes, typography, spacing and semantic colors.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Theme, Ui, vec2,
+    self, Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Theme, ThemePreference, Ui,
+    vec2,
 };
+
+use crate::core::config;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -52,6 +55,14 @@ pub const LIGHT: Palette = Palette {
 
 pub fn pal(ui: &Ui) -> Palette {
     if ui.visuals().dark_mode { DARK } else { LIGHT }
+}
+
+pub fn preference(theme: config::Theme) -> ThemePreference {
+    match theme {
+        config::Theme::System => ThemePreference::System,
+        config::Theme::Light => ThemePreference::Light,
+        config::Theme::Dark => ThemePreference::Dark,
+    }
 }
 
 pub fn install(ctx: &egui::Context) {

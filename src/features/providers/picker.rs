@@ -36,6 +36,26 @@ impl ProviderPicker {
         Self { providers, available, idx, models: vec![String::new(); n], custom: vec![false; n] }
     }
 
+    /// Replaces the providers, keeping the picks by provider name. `switch` picks `default`
+    /// instead of keeping the picked provider.
+    pub fn set_providers(&mut self, providers: Vec<ProviderConfig>, default: Option<&str>, switch: bool) {
+        let mut new = Self::new(providers, default);
+        for (i, provider) in new.providers.iter().enumerate() {
+            let Some(old) = self.providers.iter().position(|p| p.name == provider.name) else { continue };
+            if self.custom[old] || provider.models.contains(&self.models[old]) {
+                new.models[i] = self.models[old].clone();
+                new.custom[i] = self.custom[old];
+            }
+        }
+        if !switch
+            && let Some(i) = new.providers.iter().position(|p| p.name == self.provider().name)
+            && new.available[i]
+        {
+            new.idx = i;
+        }
+        *self = new;
+    }
+
     pub fn provider(&self) -> &ProviderConfig {
         &self.providers[self.idx]
     }
@@ -124,5 +144,36 @@ impl ProviderPicker {
             )
             .on_hover_text(format!("Passed as: {}", provider.model_args.join(" ")));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::providers::config::provider;
+
+    /// Providers on a command that is always installed.
+    fn tools(names: &[&str]) -> Vec<ProviderConfig> {
+        names.iter().map(|n| ProviderConfig { models: vec!["m1".into()], ..provider(n, "sh", &[]) }).collect()
+    }
+
+    #[test]
+    fn set_providers_keeps_picks_by_name() {
+        let mut picker = ProviderPicker::new(tools(&["a", "b"]), Some("b"));
+        picker.models = vec!["gone".into(), "m1".into()];
+        picker.set_providers(tools(&["new", "a", "b"]), Some("a"), false);
+        assert_eq!(picker.provider().name, "b");
+        assert_eq!(picker.models, ["", "", "m1"], "a model no longer listed falls back to the default");
+    }
+
+    #[test]
+    fn set_providers_follows_a_new_default_and_removals() {
+        let mut picker = ProviderPicker::new(tools(&["a", "b", "c"]), Some("a"));
+        picker.set_providers(tools(&["a", "b", "c"]), Some("c"), true);
+        assert_eq!(picker.provider().name, "c");
+        picker.set_providers(tools(&["a", "b"]), Some("b"), false);
+        assert_eq!(picker.provider().name, "b");
+        picker.set_providers(tools(&["x"]), None, false);
+        assert_eq!(picker.provider().name, "x");
     }
 }

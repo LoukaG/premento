@@ -1,11 +1,13 @@
 //! Renders the UI with demo data to PNGs. Run with:
 //! `MEMENTO_SNAPSHOT_DIR=/some/dir cargo test snapshots -- --nocapture`
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Utc};
 use eframe::egui::{self, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 use super::{PRementoApp, Tab};
 use crate::core::config::Config;
@@ -14,8 +16,9 @@ use crate::features::analysis::{Analysis, StoredAnalysis};
 use crate::features::ask::session;
 use crate::features::ask::state::AskState;
 use crate::features::pull_requests::{PullRequest, Role};
-use crate::features::service_map::ServiceMap;
+use crate::features::service_map::{ServiceMap, graph::map_id, state::Job as MapJob, store};
 use crate::features::related::model::{Link, LinkKind, OutsidePr, PrState, Source, StoredRelations};
+use crate::features::settings::{Settings, state::Tab as SettingsTab};
 use crate::features::terminal::Terminal;
 use crate::ui::theme;
 
@@ -52,6 +55,9 @@ const UI_SOURCES: &[&str] = &[
     include_str!("../features/service_map/page.rs"),
     include_str!("../features/service_map/state.rs"),
     include_str!("../features/service_map/view.rs"),
+    include_str!("../features/settings/state.rs"),
+    include_str!("../features/settings/tool_form.rs"),
+    include_str!("../features/settings/view.rs"),
 ];
 
 
@@ -64,6 +70,7 @@ fn demo_app() -> PRementoApp {
     let mut map: ServiceMap = serde_json::from_str(DEMO_MAP).unwrap();
     map.created_at = (now - chrono::Duration::days(2)).timestamp();
     app.maps.maps = vec![map];
+    app.maps.dir = std::env::temp_dir().join(format!("premento-no-maps-{}", std::process::id()));
     let pr = |repo: &str, n: u64, title: &str, author: &str, hours: i64, roles: Vec<Role>, draft: bool| PullRequest {
         repo: repo.into(),
         number: n,
@@ -158,6 +165,147 @@ fn all_ui_glyphs_exist() {
     assert!(missing.is_empty(), "missing glyphs: {missing:?}");
 }
 
+/// Opens the settings with the ⚙ button, on a config path that has no file.
+fn open_settings(h: &mut Harness<'_, PRementoApp>) {
+    h.get_by_label("⚙").click();
+    h.run_steps(3);
+    assert!(h.state().settings.is_some(), "⚙ opens the settings");
+    let path = std::env::temp_dir().join(format!("premento-dialog-{}.toml", std::process::id()));
+    h.state_mut().settings = Some(Settings::open(path, &Config::default()));
+    h.run_steps(3);
+}
+
+#[test]
+fn settings_dialog_previews_discards_and_saves() {
+    use crate::core::config::Theme;
+    let file = std::env::temp_dir().join(format!("premento-dialog-{}.toml", std::process::id()));
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).build_eframe(|cc| {
+        theme::install(&cc.egui_ctx);
+        demo_app()
+    });
+    let preference = |h: &Harness<'_, PRementoApp>| h.ctx.options(|o| o.theme_preference);
+
+    for close in ["Cancel", "✖", "Esc"] {
+        open_settings(&mut h);
+        h.get_by_label("Light").click();
+        h.run_steps(3);
+        assert_eq!(preference(&h), egui::ThemePreference::Light, "previewed");
+        match close {
+            "Esc" => h.key_press(egui::Key::Escape),
+            label => h.get_by_label(label).click(),
+        }
+        h.run_steps(3);
+        assert!(h.state().settings.is_none(), "{close} closes the dialog");
+        assert_eq!(preference(&h), egui::ThemePreference::System, "{close} undoes the preview");
+        assert!(!file.exists());
+    }
+
+    // A click outside keeps the dialog, and its edits.
+    open_settings(&mut h);
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(20.0, 500.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(2);
+    }
+    assert!(h.state().settings.is_some());
+
+    h.state_mut().config_error = Some("was invalid at startup".into());
+    h.get_by_label_contains("Save").click();
+    h.run_steps(3);
+    let saved = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_file(&file);
+    assert!(h.state().settings.is_none() && h.state().config_error.is_none());
+    assert_eq!(h.state().config.theme, Theme::Dark);
+    assert_eq!(preference(&h), egui::ThemePreference::Dark);
+    assert_eq!(Config::parse(&saved.unwrap()).unwrap().0, h.state().config);
+}
+
+/// A job generating the map of `folder`, as if started from the settings.
+fn map_job(folder: &str) -> MapJob {
+    MapJob {
+        started: Instant::now(),
+        provider: "Claude Code".into(),
+        folder: folder.into(),
+        stage: "Claude Code is mapping 9 repositories…".into(),
+        cancel: Default::default(),
+    }
+}
+
+#[test]
+fn service_maps_are_managed_in_the_settings() {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).build_eframe(|cc| {
+        theme::install(&cc.egui_ctx);
+        demo_app()
+    });
+    let click = |h: &mut Harness<'_, PRementoApp>, label: &str| {
+        h.get_by_label_contains(label).click();
+        h.run_steps(4);
+    };
+    let dir = h.state().maps.dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    for map in &h.state().maps.maps {
+        store::save(&dir, map).unwrap();
+    }
+
+    // Reachable with no PR selected, and whatever the config file holds.
+    h.state_mut().prs.selected = None;
+    h.run_steps(3);
+    click(&mut h, "Manage service maps");
+    assert_eq!(h.state().settings.as_ref().unwrap().tab, SettingsTab::Maps);
+    let config = dir.join("invalid.toml");
+    std::fs::write(&config, "timeout_secs = oops").unwrap();
+    let mut settings = Settings::open(config, &Config::default());
+    assert!(settings.load_error.is_some());
+    settings.tab = SettingsTab::Maps;
+    h.state_mut().settings = Some(settings);
+    h.run_steps(3);
+
+    click(&mut h, "View");
+    assert!(h.state().settings.as_ref().unwrap().maps.viewing.is_some());
+    click(&mut h, "All maps");
+    assert!(h.state().settings.as_ref().unwrap().maps.viewing.is_none());
+
+    click(&mut h, "Delete");
+    click(&mut h, "Keep");
+    assert_eq!(store::load_all(&dir).len(), 1);
+
+    // A job outlives the dialog, and the map it generates again can't be deleted meanwhile.
+    let folder = "/work/system";
+    h.state_mut().maps.maps[0].id = map_id(folder.as_ref());
+    h.state_mut().maps.job = Some(map_job(folder));
+    h.run_steps(3);
+    click(&mut h, "Delete");
+    assert!(h.query_by_label("Confirm delete").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().settings.is_none() && h.state().maps.job.is_some());
+    assert!(!h.state().maps.job.as_ref().unwrap().cancel.load(Ordering::Relaxed));
+    open_settings(&mut h);
+    click(&mut h, "Service maps");
+    click(&mut h, "Cancel generation");
+    assert!(h.state().maps.job.as_ref().unwrap().cancel.load(Ordering::Relaxed));
+    assert!(h.state().settings.is_some());
+    h.state_mut().maps.job = None;
+    h.state_mut().maps.maps = store::load_all(&dir);
+    h.run_steps(3);
+
+    click(&mut h, "Delete");
+    click(&mut h, "Confirm delete");
+    assert!(h.state().maps.maps.is_empty());
+    assert!(store::load_all(&dir).is_empty());
+    // Not an edit of the settings: closing the dialog does not bring it back.
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().settings.is_none() && h.state().maps.maps.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn render_screens() {
     let Ok(dir) = std::env::var("MEMENTO_SNAPSHOT_DIR") else { return };
@@ -183,10 +331,6 @@ fn render_screens() {
         h.state_mut().prs.selected = None;
         h.run_steps(4);
         h.render().unwrap().save(format!("{dir}/{tname}-empty.png")).unwrap();
-        let maps = std::mem::take(&mut h.state_mut().maps.maps);
-        h.run_steps(4);
-        h.render().unwrap().save(format!("{dir}/{tname}-no-maps.png")).unwrap();
-        h.state_mut().maps.maps = maps;
         // A PR whose repo is on no map keeps the generic Impact tab.
         h.state_mut().prs.selected = Some("octo-org/mobile#903".into());
         h.state_mut().tab = Tab::Impact;
@@ -221,5 +365,54 @@ fn render_screens() {
         h.run_steps(4);
         h.render().unwrap().save(format!("{dir}/{tname}-related-filtered.png")).unwrap();
         h.state_mut().prs.filter = crate::features::pull_requests::Filter::All;
+        // Settings: both tabs, a tool's form, and what blocks saving.
+        let mut settings = Settings::open(std::env::temp_dir().join("premento-no-such-config.toml"), &Config::default());
+        h.state_mut().settings = Some(settings.clone());
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-general.png")).unwrap();
+        settings.tab = SettingsTab::Tools;
+        h.state_mut().settings = Some(settings.clone());
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-tools.png")).unwrap();
+        settings.editing = Some(0);
+        h.state_mut().settings = Some(settings.clone());
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-tool.png")).unwrap();
+        settings.add_tool();
+        settings.editing = None;
+        h.state_mut().settings = Some(settings.clone());
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-invalid.png")).unwrap();
+        // Service maps: none, the list, one being generated again, a delete to confirm, a drawing.
+        settings = Settings::open(std::env::temp_dir().join("premento-no-such-config.toml"), &Config::default());
+        settings.tab = SettingsTab::Maps;
+        let maps = std::mem::take(&mut h.state_mut().maps.maps);
+        h.state_mut().settings = Some(settings.clone());
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-maps-none.png")).unwrap();
+        let id = maps[0].id.clone();
+        let mut other = maps[0].clone();
+        other.id = "other".into();
+        other.name = "A second workspace with a rather long name that does not fit".into();
+        other.folder = std::env::temp_dir();
+        h.state_mut().maps.maps = vec![maps[0].clone(), other];
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-maps.png")).unwrap();
+        h.state_mut().maps.job = Some(map_job("/Users/me/work/a-workspace"));
+        h.state_mut().maps.error = Some("Could not delete the map: Permission denied (os error 13)".into());
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-maps-job.png")).unwrap();
+        h.state_mut().maps.job = None;
+        h.state_mut().maps.error = None;
+        h.run_steps(2);
+        h.get_all_by_label("Delete").next().unwrap().click();
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-maps-delete.png")).unwrap();
+        settings.maps.viewing = Some(id);
+        h.state_mut().settings = Some(settings);
+        h.run_steps(4);
+        h.render().unwrap().save(format!("{dir}/{tname}-settings-maps-view.png")).unwrap();
+        h.state_mut().maps.maps = maps;
+        h.state_mut().settings = None;
     }
 }

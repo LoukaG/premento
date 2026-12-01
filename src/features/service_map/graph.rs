@@ -88,6 +88,8 @@ pub struct ServiceMap {
     pub folder: PathBuf,
     pub created_at: i64,
     pub provider: String,
+    /// Every repo of the folder, linked to a service or not. Empty in older maps.
+    pub repos: Vec<String>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     /// Who is exposed to each part of the system; guides the LLM's `audience.facing` rating.
@@ -115,6 +117,12 @@ impl ServiceMap {
 
     pub fn has_repo(&self, repo: &str) -> bool {
         !self.nodes_for_repo(repo).is_empty()
+    }
+
+    /// Whether `repo` is in the folder the map was generated from.
+    pub fn covers(&self, repo: &str) -> bool {
+        let name = repo_name(repo);
+        self.repos.iter().any(|r| repo_name(r) == name)
     }
 
     /// Nodes that call / depend on `id` (incoming edges).

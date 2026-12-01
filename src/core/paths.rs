@@ -17,3 +17,10 @@ pub fn app_cache_dir() -> PathBuf {
 pub fn config_path() -> PathBuf {
     app_config_dir().join("config.toml")
 }
+
+/// Conversations are durable user data, not disposable analysis cache.
+pub fn app_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("memento")
+}

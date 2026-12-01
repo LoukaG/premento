@@ -99,8 +99,11 @@ The **Ask** tab runs Claude Code or Codex in a folder holding the PR (descriptio
 
 - Click the terminal to type. Drag to select, **Cmd+C** to copy, **Cmd+V** to paste, and the mouse wheel scrolls back.
 - Sessions keep running when you switch tabs or PRs. **End** stops one.
-- **Open in Terminal app** runs the same session in a separate terminal instead.
-- The folder is kept per PR (`~/Library/Caches/memento/ask/<pr>`), so `claude --continue` or `codex resume --last` there picks up the last conversation.
+- **Start new** creates a separate conversation. **Open in Terminal app** starts a new conversation in a separate terminal.
+- **Saved conversations** lists previous sessions for this PR, including after restarting the app. **Resume** reopens the exact saved session with its original tool, model and options; **Resume in Terminal app** opens it externally. **Copy ID** copies the agent's session ID.
+- Each new conversation keeps its own PR and review files under the app's data directory (`~/Library/Application Support/memento/ask/<pr>/<conversation>` on macOS). Resuming keeps those original files; start a new conversation to fetch updated PR context.
+- Claude Code IDs are assigned at launch. Codex IDs are captured from its local session metadata once available. Resume is enabled once an ID is saved. Other tools and custom commands that select their own sessions or disable persistence can still start, but do not offer automatic resume.
+- Older conversations in `~/Library/Caches/memento/ask/<pr>` remain available through the CLI's own resume picker; they are not automatically imported into the new history. Conversation transcripts remain managed by the agent CLI, so deleting them there also prevents resuming them here.
 - Codex runs in a read-only sandbox. The first time, Claude Code asks whether to trust the folder.
 
 ### Headless mode
@@ -113,7 +116,9 @@ cargo run --release -- analyze owner/repo#123 "Claude Code" haiku   # model is o
 
 ## Configuration
 
-On first run, a config file is written to:
+Click **⚙** in the top bar to change the theme, the default tool, limits, the terminal, and the tools themselves. **Save** applies the changes right away, without a restart.
+
+The settings are kept in a config file, written on first run, which can also be edited by hand. Saving from the app rewrites it, so comments in it are lost.
 
 | OS | Path |
 |---|---|
@@ -123,6 +128,8 @@ On first run, a config file is written to:
 > PRemento keeps the original `memento` settings and cache directories, so existing configs and reviews stay available.
 
 ```toml
+version = 1               # config format, leave as is
+theme = "system"          # or "light", "dark"
 default_provider = "Claude Code"
 max_diff_chars = 150000   # the diff is truncated beyond this
 timeout_secs = 900
@@ -155,7 +162,7 @@ The prompt is sent to the provider on stdin. Three placeholders can appear in `a
 | `{output_file}` | When present, the answer is read from this file instead of stdout |
 | `{model_args}` | Where the model args go. Without it, they are put first |
 
-Add a `[[providers]]` block for any other tool.
+For any other tool, use **⚙ → Tools → Add tool**, or add a `[[providers]]` block.
 
 </details>
 
@@ -208,14 +215,15 @@ Cached analyses are re-scored on load. Ones from before the three dimensions exi
 
 ## Service map
 
-Service maps are generated from a folder on your machine. With no PR selected, pick a tool and click **Generate from folder…**, then choose a folder that holds your repositories: a workspace with one git repo per subfolder works best, and a single repo works too.
+Service maps are generated from a folder on your machine. In **⚙ → Service maps**, pick a tool and click **New map from folder…**, then choose a folder that holds your repositories: a workspace holding your git repos works best, and a single repo works too. The repos are the folder itself, its submodules (cloned or not), and repos up to two levels down (e.g. `workspace/repos/frontend`). Several clones or worktrees of one remote count once.
 
 - PRemento reads the folder (see [Privacy](#privacy-what-is-sent-to-the-llm)) and the selected tool returns a simplified map: services, apps, data stores, external systems, shared packages and tooling, with their main connections and the repos that hold each one.
-- Maps are saved as JSON in the config folder (`maps/` next to `config.toml`). You can keep several, one per folder. **Regenerate** maps the same folder again, and **Delete** removes the map.
-- A PR uses the first map with a service whose repos include the PR's repo name (compared without the owner, ignoring case). The map is sent to the LLM with the PR, which returns `service_impact`.
-- The PR's own repo is always shown as directly impacted.
+- Maps are saved as JSON in the config folder (`maps/` next to `config.toml`). You can keep several, one per folder. **View** draws one, **Regenerate** maps the same folder again, and **Delete** removes the map. These apply right away, without **Save**.
+- Generation goes on when the settings are closed. The previous map is kept if regenerating fails.
+- A PR uses the first map with a service whose repos include the PR's repo name (compared without the owner, ignoring case), else the first map whose folder holds that repo. So a PR on any repo of a workspace uses the workspace's map. Regenerate maps made before nested repos were found. The map is sent to the LLM with the PR, which returns `service_impact`.
+- The service of the PR's own repo is always shown as directly impacted. A repo linked to no service has no estimate: the LLM decides from the changed files.
 - PRs without an AI result use an estimate: the repo's service plus the services that call it. Re-analyze a PR analyzed before its map existed to get the AI impact.
-- Every PR in the list whose repo is on a map shows the services it impacts. PRs from other repos keep the generic **Impact** tab.
+- Every PR in the list whose repo is on a map shows the services it impacts. PRs from repos in no map keep the generic **Impact** tab.
 
 ## Privacy: what is sent to the LLM
 
@@ -249,7 +257,8 @@ src/
                            timeout/cancel), picker.rs (tool + model pickers)
     service_map/           graph.rs (map model), scan.rs (reads a folder), ai.rs (map prompt + parsing),
                            store.rs (saved maps), state.rs (maps + generation job), impact.rs (impact +
-                           prompt), view.rs (layout + drawing), page.rs (Service maps page)
+                           prompt), view.rs (layout + drawing), page.rs (Service maps settings tab)
+    settings/              state.rs (edits, checks, saving), view.rs (the dialog), tool_form.rs (one tool)
     terminal/              terminal emulator widget (alacritty_terminal + PTY): mod.rs, input.rs, paint.rs, palette.rs
 ```
 

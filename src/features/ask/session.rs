@@ -7,10 +7,15 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::core::paths::app_cache_dir;
+use crate::core::paths::app_data_dir;
 use crate::features::analysis::StoredAnalysis;
-use crate::features::providers::ProviderConfig;
+use crate::features::providers::{
+    ProviderConfig,
+    session::{Agent, codex_home, resume_args},
+};
 use crate::features::pull_requests::{PullRequest, github};
+
+use super::history::SavedSession;
 
 /// An Ask session ready to start: the folder holding the PR and review, and the command to run.
 pub struct Session {
@@ -19,6 +24,7 @@ pub struct Session {
     pub args: Vec<String>,
     /// "Claude Code · haiku"
     pub label: String,
+    pub saved: Box<SavedSession>,
 }
 
 /// Fetches the PR and writes it and the review to the PR's ask folder.
@@ -35,14 +41,15 @@ commits, discussion and diff, and review.json has an AI review of it. Read both,
 two lines with what the PR does and its risk level, and wait for my questions.",
         key = pr.key()
     );
-    let args = provider
-        .chat_command_args(model, &prompt)
-        .ok_or_else(|| anyhow!("{} has no `chat_args` in the config, so it cannot be used for questions", provider.name))?;
-    let program = which::which(&provider.command)
-        .with_context(|| format!("`{}` not found on PATH", provider.command))?;
+    let mut args = provider.chat_command_args(model, &prompt).ok_or_else(|| {
+        anyhow!("{} has no `chat_args` in the config, so it cannot be used for questions", provider.name)
+    })?;
+    let program =
+        which::which(&provider.command).with_context(|| format!("`{}` not found on PATH", provider.command))?;
 
-    let dir = folder(&pr.key());
+    let dir = folder(&pr.key()).join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let dir = std::fs::canonicalize(dir)?;
 
     let ctx = github::fetch_context(&pr.repo, pr.number, max_diff_chars)?;
     std::fs::write(dir.join("pr.md"), &ctx.text)?;
@@ -56,15 +63,89 @@ two lines with what the PR does and its risk level, and wait for my questions.",
     std::fs::write(dir.join("CLAUDE.md"), &notes)?;
     std::fs::write(dir.join("AGENTS.md"), &notes)?;
 
+    let agent = Agent::for_provider(provider);
+    let resume_options = agent.and_then(|agent| conversation_options(agent, &args, &prompt));
+    let session_id = resume_options.as_ref().and_then(|_| agent.and_then(Agent::new_session_id));
+    if let Some(id) = &session_id {
+        args.splice(0..0, ["--session-id".to_owned(), id.clone()]);
+    }
+    let saved = SavedSession {
+        pr_key: pr.key(),
+        provider: provider.clone(),
+        model: model.map(str::to_owned),
+        dir: dir.clone(),
+        created_at: chrono::Utc::now().timestamp(),
+        session_id,
+        resume_options,
+        codex_home: if agent == Some(Agent::Codex) { codex_home() } else { None },
+        launched: false,
+        capture_error: None,
+    };
     let (program, args) = without_parent_session(program, args);
-    Ok(Session { dir, program, args, label: provider.label(model) })
+    let (program, args) = with_codex_home(program, args, saved.codex_home.as_deref());
+    Ok(Session { dir, program, args, label: provider.label(model), saved: Box::new(saved) })
+}
+
+/// A custom command that already selects a conversation or disables persistence is still
+/// launchable, but we must not claim to know its session ID or how to resume it.
+fn conversation_options(agent: Agent, args: &[String], prompt: &str) -> Option<Vec<String>> {
+    const SESSION_FLAGS: [&str; 7] =
+        ["--session-id", "--resume", "-r", "--continue", "--fork-session", "--no-session-persistence", "--ephemeral"];
+    if args.iter().any(|a| SESSION_FLAGS.iter().any(|flag| a == flag || a.starts_with(&format!("{flag}=")))) {
+        return None;
+    }
+    if agent == Agent::Claude && args.iter().any(|a| a == "-c") {
+        return None;
+    }
+    if agent == Agent::Codex && args.first().is_some_and(|a| ["resume", "fork", "exec"].contains(&a.as_str())) {
+        return None;
+    }
+    let mut options = args.to_vec();
+    if options.last().is_some_and(|arg| arg == prompt) {
+        options.pop();
+    }
+    if options.iter().any(|arg| arg.contains(prompt)) {
+        return None;
+    }
+    Some(options)
+}
+
+/// Resumes with the saved provider and options, without re-sending the opening prompt or
+/// replacing the context files that the conversation was based on.
+pub fn resume(saved: &SavedSession, pr_key: &str) -> Result<Session> {
+    if saved.pr_key != pr_key || !saved.can_resume() {
+        return Err(anyhow!("This conversation cannot be resumed"));
+    }
+    if !saved.dir.is_dir() {
+        return Err(anyhow!("The saved conversation folder no longer exists: {}", saved.dir.display()));
+    }
+    let agent = Agent::for_provider(&saved.provider).ok_or_else(|| anyhow!("This provider does not support resume"))?;
+    let args = resume_args(agent, saved.resume_options.as_deref().unwrap(), saved.session_id.as_deref().unwrap())?;
+    let program = which::which(&saved.provider.command)
+        .with_context(|| format!("`{}` not found on PATH", saved.provider.command))?;
+    let (program, args) = without_parent_session(program, args);
+    let (program, args) = with_codex_home(program, args, saved.codex_home.as_deref());
+    Ok(Session { dir: saved.dir.clone(), program, args, label: saved.label(), saved: Box::new(saved.clone()) })
+}
+
+fn with_codex_home(program: PathBuf, args: Vec<String>, home: Option<&Path>) -> (PathBuf, Vec<String>) {
+    if let Some(home) = home {
+        let args = std::iter::once(format!("CODEX_HOME={}", home.display()))
+            .chain(std::iter::once(program.to_string_lossy().into_owned()))
+            .chain(args)
+            .collect();
+        (PathBuf::from("/usr/bin/env"), args)
+    } else {
+        (program, args)
+    }
 }
 
 /// When PRemento itself was started from a Claude Code session, the markers it inherited would make
 /// the Ask session behave as a child session (e.g. not save its transcript). Runs the program
 /// through `env -u` to drop them.
 fn without_parent_session(program: PathBuf, args: Vec<String>) -> (PathBuf, Vec<String>) {
-    const MARKERS: [&str; 4] = ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
+    const MARKERS: [&str; 4] =
+        ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
     let env = PathBuf::from("/usr/bin/env");
     let set: Vec<&str> = MARKERS.into_iter().filter(|k| std::env::var_os(k).is_some()).collect();
     if set.is_empty() || !cfg!(unix) || !env.exists() {
@@ -80,9 +161,8 @@ fn without_parent_session(program: PathBuf, args: Vec<String>) -> (PathBuf, Vec<
 pub fn open_external(session: &Session, pr: &PullRequest, terminal: &[String]) -> Result<()> {
     let script = session.dir.join("ask.command");
     let banner = format!("PRemento · {} · {}", pr.key(), pr.title);
-    let command: Vec<String> = std::iter::once(session.program.to_string_lossy().into_owned())
-        .chain(session.args.iter().cloned())
-        .collect();
+    let command: Vec<String> =
+        std::iter::once(session.program.to_string_lossy().into_owned()).chain(session.args.iter().cloned()).collect();
     std::fs::write(
         &script,
         format!(
@@ -96,14 +176,11 @@ pub fn open_external(session: &Session, pr: &PullRequest, terminal: &[String]) -
     launch_terminal(terminal, &script)
 }
 
-/// The folder an Ask session for `pr_key` runs in. It is kept, so `claude --continue` there
-/// picks up the last conversation.
+/// Each PR holds a separate subfolder for every conversation, in durable application data.
 pub fn folder(pr_key: &str) -> PathBuf {
-    let safe: String = pr_key
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
-        .collect();
-    app_cache_dir().join("ask").join(safe)
+    let safe: String =
+        pr_key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+    app_data_dir().join("ask").join(safe)
 }
 
 /// Shows a folder in the file manager.
@@ -192,5 +269,18 @@ mod tests {
         assert_eq!(quote("it's"), r"'it'\''s'");
         assert_eq!(quote("$(rm -rf /)"), "'$(rm -rf /)'");
     }
-}
 
+    #[test]
+    fn resume_options_drop_the_prompt_and_reject_session_overrides() {
+        let args = ["--sandbox", "read-only", "opening prompt"].map(String::from);
+        assert_eq!(conversation_options(Agent::Codex, &args, "opening prompt").unwrap(), ["--sandbox", "read-only"]);
+        for flag in ["--resume", "--session-id=some-id", "--ephemeral", "--no-session-persistence"] {
+            assert!(
+                conversation_options(Agent::Codex, &[flag.into(), "opening prompt".into()], "opening prompt").is_none()
+            );
+        }
+        let config = ["-c", "model_reasoning_effort=high", "opening prompt"].map(String::from);
+        assert!(conversation_options(Agent::Codex, &config, "opening prompt").is_some());
+        assert!(conversation_options(Agent::Claude, &config, "opening prompt").is_none());
+    }
+}

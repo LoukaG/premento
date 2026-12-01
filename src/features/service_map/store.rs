@@ -1,24 +1,26 @@
 //! Saved service maps: one JSON file per map in the config folder (they are user data, not a
 //! cache).
 
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use super::graph::ServiceMap;
 use crate::core::paths::app_config_dir;
 
-fn maps_dir() -> PathBuf {
+/// Where the app keeps its maps.
+pub fn maps_dir() -> PathBuf {
     app_config_dir().join("maps")
 }
 
-fn path(id: &str) -> PathBuf {
-    maps_dir().join(format!("{id}.json"))
+fn path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
 }
 
-/// Every saved map, sorted by name. Files that do not parse are skipped.
-pub fn load_all() -> Vec<ServiceMap> {
-    let Ok(entries) = std::fs::read_dir(maps_dir()) else { return vec![] };
+/// Every map saved in `dir`, sorted by name. Files that do not parse are skipped.
+pub fn load_all(dir: &Path) -> Vec<ServiceMap> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
     let mut maps: Vec<ServiceMap> = entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
@@ -29,13 +31,16 @@ pub fn load_all() -> Vec<ServiceMap> {
     maps
 }
 
-pub fn save(map: &ServiceMap) -> Result<()> {
-    std::fs::create_dir_all(maps_dir())?;
-    std::fs::write(path(&map.id), serde_json::to_string_pretty(map)?)?;
+pub fn save(dir: &Path, map: &ServiceMap) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(path(dir, &map.id), serde_json::to_string_pretty(map)?)?;
     Ok(())
 }
 
-pub fn delete(id: &str) -> Result<()> {
-    std::fs::remove_file(path(id))?;
-    Ok(())
+/// Deletes the map `id`; one whose file is already gone counts as deleted.
+pub fn delete(dir: &Path, id: &str) -> Result<()> {
+    match std::fs::remove_file(path(dir, id)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }

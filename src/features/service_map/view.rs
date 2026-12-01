@@ -382,8 +382,11 @@ pub fn impact_list(ui: &mut Ui, map: &ServiceMap, impacts: &[ServiceImpact]) {
     }
 }
 
-/// Compact line of impacted services for a PR card: direct ones first.
+/// Compact line of impacted services for a PR card: direct ones first. Nothing without any.
 pub fn service_chips(ui: &mut egui::Ui, map: &ServiceMap, impacts: &[ServiceImpact]) {
+    if impacts.is_empty() {
+        return;
+    }
     let p = pal(ui);
     let mut sorted: Vec<&ServiceImpact> = impacts.iter().collect();
     sorted.sort_by_key(|i| !i.level.eq_ignore_ascii_case("direct"));

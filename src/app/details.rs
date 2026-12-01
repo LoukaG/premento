@@ -1,15 +1,16 @@
-//! The central panel: the selected PR with its analysis tabs, or the service maps when none is.
+//! The central panel: the selected PR with its analysis tabs, or a short intro when none is.
 
-use eframe::egui;
+use eframe::egui::{self, RichText};
 
 use super::PRementoApp;
 use crate::features::analysis::views::{self, action_bar};
-use crate::features::ask::{self, Launch};
+use crate::features::ask;
 use crate::features::pull_requests::header;
 use crate::features::related;
-use crate::features::service_map::{self, page::Action};
+use crate::features::{service_map, settings};
 use crate::ui::blocks::banner;
-use crate::ui::widgets::{self, card};
+use crate::ui::theme::pal;
+use crate::ui::widgets::{self, card, ghost_button, muted};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -35,13 +36,24 @@ impl Tab {
 }
 
 impl PRementoApp {
+    /// Shown while no PR is selected.
+    fn no_pr(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        ui.vertical_centered(|ui| {
+            ui.add_space(120.0);
+            ui.label(RichText::new("🗺").size(32.0).color(p.accent_text));
+            ui.label(RichText::new("Select a pull request to review it").size(18.0).strong().color(p.text));
+            ui.label(muted(ui, "PRs from a repo on a service map also show which services they impact."));
+            ui.add_space(10.0);
+            if ghost_button(ui, "Manage service maps").clicked() {
+                self.open_settings(ui.ctx(), settings::state::Tab::Maps);
+            }
+        });
+    }
+
     pub(super) fn details(&mut self, ui: &mut egui::Ui) {
         let Some(pr) = self.prs.selected_pr().cloned() else {
-            match service_map::page::show(ui, &mut self.maps, &mut self.picker) {
-                Some(Action::Generate(folder)) => self.start_map(ui.ctx(), Some(folder)),
-                Some(Action::Cancel) => self.start_map(ui.ctx(), None),
-                None => {}
-            }
+            self.no_pr(ui);
             return;
         };
         let key = pr.key();
@@ -83,7 +95,7 @@ impl PRementoApp {
         widgets::tabs(ui, &mut self.tab, &Tab::for_pr(on_map));
         if self.tab == Tab::Ask {
             if let Some(launch) = ask::view::show(ui, &mut self.asks, &self.picker, &key) {
-                self.start_ask(ui.ctx(), &pr, &stored, launch == Launch::TerminalApp);
+                self.start_ask(ui.ctx(), &pr, &stored, launch);
             }
             return;
         }

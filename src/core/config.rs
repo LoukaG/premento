@@ -1,5 +1,7 @@
 //! App settings, loaded from (and first written to) `config.toml`.
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -7,8 +9,26 @@ use super::paths::{app_config_dir, config_path};
 use crate::features::providers::ProviderConfig;
 use crate::features::providers::config::{default_providers, legacy_args};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Format version of the config files written now. Older ones have none.
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follow the OS.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
+    /// Keeps files that already have model options from being migrated again.
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    pub theme: Theme,
     /// Name of the provider selected at startup.
     #[serde(default)]
     pub default_provider: Option<String>,
@@ -42,6 +62,8 @@ fn default_limit() -> u32 {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            version: VERSION,
+            theme: Theme::default(),
             default_provider: Some("Claude Code".into()),
             max_diff_chars: default_max_diff(),
             timeout_secs: default_timeout(),
@@ -56,6 +78,10 @@ impl Config {
     /// Gives untouched default providers from older versions their model options.
     /// Returns true if anything changed.
     fn migrate(&mut self) -> bool {
+        if self.version >= VERSION {
+            return false;
+        }
+        self.version = VERSION;
         let defaults = default_providers();
         let mut changed = false;
         for p in &mut self.providers {
@@ -79,18 +105,29 @@ impl Config {
         if path.exists() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            let mut config: Config =
-                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-            if config.migrate() {
-                let _ = std::fs::write(&path, toml::to_string_pretty(&config)?);
+            let (config, migrated) =
+                Self::parse(&text).with_context(|| format!("parsing {}", path.display()))?;
+            if migrated {
+                let _ = config.save(&path);
             }
             return Ok(config);
         }
         let config = Config::default();
         std::fs::create_dir_all(app_config_dir())?;
-        std::fs::write(&path, toml::to_string_pretty(&config)?)
-            .with_context(|| format!("writing {}", path.display()))?;
+        config.save(&path)?;
         Ok(config)
+    }
+
+    /// The config in a file's text, migrated. The flag tells whether migrating changed it.
+    pub fn parse(text: &str) -> Result<(Self, bool)> {
+        let mut config: Config = toml::from_str(text)?;
+        let migrated = config.migrate();
+        Ok((config, migrated))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        std::fs::write(path, toml::to_string_pretty(self)?)
+            .with_context(|| format!("writing {}", path.display()))
     }
 }
 
@@ -101,7 +138,7 @@ mod tests {
 
     #[test]
     fn migrates_untouched_legacy_providers_only() {
-        let mut c = Config::default();
+        let mut c = Config { version: 0, ..Config::default() };
         for p in &mut c.providers {
             *p = provider(&p.name, &p.command, &[]);
             p.args = legacy_args(&p.command).unwrap();
@@ -114,5 +151,23 @@ mod tests {
         assert!(!c.providers[2].supports_models(), "edited provider is left alone");
         assert_eq!(c.default_provider.as_deref(), Some("Ollama"));
         assert!(!c.migrate());
+    }
+
+    #[test]
+    fn tools_saved_without_model_args_stay_that_way() {
+        let mut c = Config::default();
+        c.providers[0].model_args.clear();
+        let (loaded, migrated) = Config::parse(&toml::to_string_pretty(&c).unwrap()).unwrap();
+        assert!(!migrated);
+        assert_eq!(loaded, c);
+    }
+
+    #[test]
+    fn theme_is_optional_and_kept() {
+        assert_eq!(Config::parse("timeout_secs = 5").unwrap().0.theme, Theme::System);
+        let c = Config { theme: Theme::Light, ..Config::default() };
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("theme = \"light\""), "{text}");
+        assert_eq!(Config::parse(&text).unwrap().0, c);
     }
 }

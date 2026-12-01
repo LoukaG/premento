@@ -1,8 +1,9 @@
-//! The top bar: logo, signed-in user, theme toggle and refresh.
+//! The top bar: logo, signed-in user, settings and refresh.
 
-use eframe::egui::{self, Align, Layout, RichText, ThemePreference, vec2};
+use eframe::egui::{self, Align, Layout, RichText, vec2};
 
 use super::PRementoApp;
+use crate::features::settings::state::Tab;
 use crate::ui::blocks::banner;
 use crate::ui::icon;
 use crate::ui::theme::pal;
@@ -28,16 +29,8 @@ impl PRementoApp {
                     ui.add_space(6.0);
                 }
 
-                let dark = ui.visuals().dark_mode;
-                if ghost_button(ui, if dark { "☀" } else { "🌙" })
-                    .on_hover_text(if dark { "Light mode" } else { "Dark mode" })
-                    .clicked()
-                {
-                    ui.ctx().set_theme(if dark {
-                        ThemePreference::Light
-                    } else {
-                        ThemePreference::Dark
-                    });
+                if ghost_button(ui, "⚙").on_hover_text("Settings").clicked() {
+                    self.open_settings(ui.ctx(), Tab::General);
                 }
 
                 if self.prs.loading {
